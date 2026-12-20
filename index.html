@@ -1,1 +1,633 @@
-
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="user-scalable=no">
+<title>volumeshader</title>
+<style>
+body{background:#131115}
+#c1{background:#fbf7fe;position:fixed;left:0;top:0}
+#main{transform-origin:0 0;position:fixed;left:0;top:0}
+#quality,#score-btn{position:fixed;top:8px;z-index:20;font-size:18px;padding:6px 10px;background:#222;color:#fff;border:1px solid #555;border-radius:6px}
+#quality{left:8px;max-width:200px}
+#score-btn{left:216px}
+#score-btn:active{background:#444}
+#custom-panel,#score-info{position:fixed;left:8px;top:52px;z-index:20;display:none;background:rgba(20,20,20,.92);color:#eee;padding:8px 10px;border-radius:6px;font:14px monospace}
+#custom-panel{line-height:1.7}
+#score-info{line-height:1.6;white-space:pre-line;pointer-events:none}
+#custom-panel label{display:flex;justify-content:space-between;gap:10px;align-items:center}
+#custom-panel input{width:76px;font:14px monospace;background:#111;color:#fff;border:1px solid #555;padding:2px 4px;border-radius:4px}
+#custom-panel button{margin-top:6px;width:100%;font:14px monospace;padding:4px;background:#333;color:#fff;border:1px solid #666;border-radius:4px}
+#fps{position:fixed;left:0;bottom:0;z-index:10;display:block;touch-action:none}
+</style>
+</head>
+<body style="overflow-x:hidden;overflow-y:hidden">
+<div id="main"><canvas id="c1" width="256" height="256" style="width:1024px;height:1024px;"><span>不支持canvas浏览器</span></canvas></div>
+<select id="quality">
+<option value="nano">精度：超极低</option>
+<option value="ultra">精度：极低</option>
+<option value="minimal" selected>精度：低</option>
+<option value="verylow">精度：中低</option>
+<option value="low">精度：中</option>
+<option value="medium">精度：中高</option>
+<option value="high">精度：高</option>
+<option value="custom">精度：自定义</option>
+</select>
+<button id="score-btn">性能评分</button>
+<div id="custom-panel">
+<label>分辨率<input id="c-res" type="number" min="32" max="1024" step="32" value="256"></label>
+<label>步长<input id="c-step" type="number" min="0.001" max="0.064" step="0.001" value="0.008"></label>
+<label>最大步数<input id="c-maxiter" type="number" min="10" max="2000" step="10" value="250"></label>
+<label>求解次数<input id="c-solver" type="number" min="1" max="12" step="1" value="4"></label>
+<label>搜索次数<input id="c-maxr" type="number" min="1" max="12" step="1" value="4"></label>
+<button id="c-apply">应用</button>
+</div>
+<div id="score-info"></div>
+<canvas id="fps"></canvas>
+<script>
+alert("点击左上角开始测试\n精度为高的那一项为正常参数(低于它都为阉割版)\n请勿调过高参数，部分手机可能会出现卡死现象");
+var cx,cy,glposition,glright,glforward,glup,glorigin,glx,gly,gllen,gluStep,gluMaxIter,gluSolver,gluMaxr,canvas,gl,mx=0,my=0,mx1=0,my1=0,lasttimen=0,ml=0,mr=0,mm=0,len=1.6,ang1=2.8,ang2=.4,cenx=0,ceny=0,cenz=0,customPreset={res:256,step:.008,maxIter:250,solver:4,maxr:4},QUALITY_PRESETS={nano:{res:128,step:.016,maxIter:100,solver:2,maxr:2},ultra:{res:192,step:.012,maxIter:180,solver:3,maxr:3},minimal:{res:256,step:.008,maxIter:250,solver:4,maxr:4},verylow:{res:384,step:.006,maxIter:350,solver:5,maxr:5},low:{res:512,step:.004,maxIter:500,solver:6,maxr:6},medium:{res:768,step:.002,maxIter:1000,solver:8,maxr:8},high:{res:1024,step:.001,maxIter:2000,solver:12,maxr:12},custom:customPreset},qualityName='minimal',KERNEL="float kernal(vec3 ver){\nvec3 a;\nfloat b,c,d;\na=ver;\nfor(int i=0;i<5;i++){\nb=length(a);\nc=atan(a.y,a.x)*8.0;\nd=acos(a.z/b)*8.0;\nb=pow(b,8.0);\na=vec3(b*sin(d)*cos(c),b*sin(d)*sin(c),b*cos(d))+ver;\nif(b>6.0){\nbreak;\n}\n}\nreturn 4.0-a.x*a.x-a.y*a.y-a.z*a.z;\n}",vertshade,fragshader,shaderProgram,fpsCanvas,fpsCtx,qualitySelect,customPanel,scoreBtn,scoreInfo,fpsHistory=[],frameTimeList=[],FPS_WINDOW=100,SMOOTH_TIME_MS=1000,SMOOTH_MIN_FRAMES=4,FPS_CALC_WIN=60,FPS_FLUCT_THRESH=.6,lastFrameTime=0,FPS_H=160,displayMaxFps=null,touchOnUi=false,mouseOnUi=false,TUNE_MAX_DURATION=30000,TUNE_STABLE_DURATION=3000,TEST_DURATION=10000,SWEET_MIN=9,SWEET_MAX=10,SWEET_TARGET=9.5,cameraLocked=false,tuneStartTime=0,tunePauseStart=0,stableStartTime=0,scoreState='idle',tuneSamples=[],tuneMeasureStart=0,tuneStepCount=0,testStart=0,testFrames=0,testPauseStart=0;
+function frameWork(q){return q.res*q.res*q.maxIter*(1+.08*(q.solver+q.maxr));}
+function resetCamera(){ang1=2.8;ang2=.4;len=1.6;cenx=0;ceny=0;cenz=0;}
+function fallbackCopy(text){
+try{
+var ta=document.createElement('textarea');
+ta.value=text;ta.style.position='fixed';ta.style.left='-9999px';ta.style.top='0';
+ta.setAttribute('readonly','');
+document.body.appendChild(ta);ta.select();ta.setSelectionRange(0,text.length);
+var ok=document.execCommand('copy');
+document.body.removeChild(ta);
+return ok;
+}catch(e){return false;}
+}
+function copyToClipboard(text,cb){
+if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(text).then(function(){cb&&cb(true);}).catch(function(){cb&&cb(fallbackCopy(text));});
+else cb&&cb(fallbackCopy(text));
+}
+document.addEventListener("visibilitychange",function(){
+lastFrameTime=0;
+if(document.hidden){
+if(scoreState==='settle'||scoreState==='measure')tunePauseStart=performance.now();
+if(scoreState==='test'&&testStart>0)testPauseStart=performance.now();
+}else{
+if(tunePauseStart>0&&(scoreState==='settle'||scoreState==='measure')){
+var p=performance.now()-tunePauseStart;
+tuneStartTime+=p;
+if(stableStartTime>0)stableStartTime+=p;
+tunePauseStart=0;
+}
+if(testPauseStart>0&&scoreState==='test'){
+testStart+=performance.now()-testPauseStart;
+testPauseStart=0;
+}
+}
+},false);
+function isUiTarget(t){
+if(!t)return false;
+if(t===fpsCanvas||t===qualitySelect||t===scoreBtn||t===customPanel)return true;
+return !!(customPanel&&customPanel.contains&&customPanel.contains(t));
+}
+function calcSmoothFps(dt,now){
+frameTimeList.push({t:now,dt:dt});
+while(frameTimeList.length>1&&now-frameTimeList[0].t>SMOOTH_TIME_MS)frameTimeList.shift();
+var n=frameTimeList.length;
+if(n<SMOOTH_MIN_FRAMES){
+var sum=0;
+for(var i=0;i<n;i++)sum+=frameTimeList[i].dt;
+return 1000/(sum/n);
+}
+var sorted=frameTimeList.map(function(x){return x.dt;}).sort(function(a,b){return a-b;});
+var start=0,end=n;
+if(n>=7){start=1;end=n-1;}
+var s=0;
+for(var j=start;j<end;j++)s+=sorted[j];
+return 1000/(s/(end-start));
+}
+function updateScoreInfo(txt){if(scoreInfo)scoreInfo.textContent=txt;}
+function setCustomParams(res,maxIter,solver,maxr){
+res=Math.max(64,Math.min(1024,Math.round(res/8)*8));
+maxIter=Math.max(60,Math.min(2000,Math.round(maxIter/5)*5));
+solver=Math.max(2,Math.min(12,Math.round(solver)));
+maxr=Math.max(2,Math.min(12,Math.round(maxr)));
+customPreset.res=res;
+customPreset.step=2/maxIter;
+customPreset.maxIter=maxIter;
+customPreset.solver=solver;
+customPreset.maxr=maxr;
+syncCustomInputs(customPreset);
+qualitySelect.value='custom';
+customPanel.style.display='none';
+applyQuality('custom');
+}
+function startScoring(){
+scoreState='settle';tuneStepCount=0;tuneSamples=[];tuneMeasureStart=0;
+tuneStartTime=performance.now();tunePauseStart=0;stableStartTime=0;
+testStart=0;testFrames=0;testPauseStart=0;
+ml=0;mr=0;mm=0;touchOnUi=false;mouseOnUi=false;
+cameraLocked=true;resetCamera();
+customPanel.style.display='none';scoreInfo.style.display='block';
+setCustomParams(256,250,4,4);
+updateScoreInfo('性能评分：调参中...\n目标：连续3秒稳定在 9~10 FPS\n参数: 256px, step 0.0080, iter 250');
+}
+function enterTest(reason){
+scoreState='test';testStart=0;testFrames=0;stableStartTime=0;
+var rt=reason==='timeout'?'（30秒超时，强制开始）':'（帧率稳定3秒）';
+updateScoreInfo('性能评分：调参结束'+rt+'\n开始10秒测试...\n最终参数: '+customPreset.res+'px, step '+customPreset.step.toFixed(4)+', iter '+customPreset.maxIter);
+}
+function evaluateTuning(fps,now){
+var minReached=customPreset.res<=64&&customPreset.maxIter<=60,
+maxReached=customPreset.res>=1024&&customPreset.maxIter>=2000,
+maxRemain=Math.max(0,(TUNE_MAX_DURATION-(now-tuneStartTime))/1000);
+if(fps>=SWEET_MIN&&fps<=SWEET_MAX){
+if(stableStartTime===0)stableStartTime=now;
+var se=now-stableStartTime;
+if(se>=TUNE_STABLE_DURATION){enterTest('stable');return;}
+var sr=Math.max(0,(TUNE_STABLE_DURATION-se)/1000);
+scoreState='settle';
+updateScoreInfo('性能评分：调参中\n帧率稳定 '+fps.toFixed(1)+' FPS（'+(se/1000).toFixed(1)+'/3.0s）\n稳定还需 '+sr.toFixed(1)+'s\n30秒强制剩余 '+maxRemain.toFixed(1)+'s\n参数: '+customPreset.res+'px, step '+customPreset.step.toFixed(4)+', iter '+customPreset.maxIter);
+return;
+}
+stableStartTime=0;
+if(minReached||maxReached){
+scoreState='settle';
+updateScoreInfo('性能评分：调参中 (第'+tuneStepCount+'次)\n参数已达极限，等待强制开始...\n30秒强制剩余 '+maxRemain.toFixed(1)+'s\n参数: '+customPreset.res+'px, step '+customPreset.step.toFixed(4)+', iter '+customPreset.maxIter);
+return;
+}
+var ratio;
+if(fps<SWEET_MIN){
+ratio=Math.pow(Math.max(fps,.5)/SWEET_TARGET,1/3);
+ratio=Math.max(.65,Math.min(.95,ratio));
+}else{
+ratio=Math.pow(Math.min(fps,60)/SWEET_TARGET,1/3);
+ratio=Math.min(1.2,ratio);
+}
+var newRes=Math.max(64,Math.min(1024,Math.round(customPreset.res*ratio/8)*8)),
+newIter=Math.max(60,Math.min(2000,Math.round(customPreset.maxIter*ratio/5)*5));
+if(fps<SWEET_MIN){
+if(customPreset.res<=64&&newRes<=64&&customPreset.maxIter>60)newIter=Math.max(60,Math.round(customPreset.maxIter*Math.pow(ratio,3)/5)*5);
+if(customPreset.maxIter<=60&&newIter<=60&&customPreset.res>64)newRes=Math.max(64,Math.round(customPreset.res*Math.sqrt(Math.pow(ratio,3))/8)*8);
+}else{
+if(customPreset.res>=1024&&newRes>=1024&&customPreset.maxIter<2000)newIter=Math.min(2000,Math.round(customPreset.maxIter*Math.pow(ratio,3)/5)*5);
+if(customPreset.maxIter>=2000&&newIter>=2000&&customPreset.res<1024)newRes=Math.min(1024,Math.round(customPreset.res*Math.sqrt(Math.pow(ratio,3))/8)*8);
+}
+if(newRes===customPreset.res&&newIter===customPreset.maxIter){
+if(fps<SWEET_MIN){
+if(customPreset.res>64)newRes=Math.max(64,customPreset.res-8);
+else if(customPreset.maxIter>60)newIter=Math.max(60,customPreset.maxIter-5);
+}else{
+if(customPreset.res<1024)newRes=Math.min(1024,customPreset.res+8);
+else if(customPreset.maxIter<2000)newIter=Math.min(2000,customPreset.maxIter+5);
+}
+}
+var newSolver=Math.max(2,Math.min(12,Math.round(customPreset.solver*Math.sqrt(ratio)))),
+newMaxr=Math.max(2,Math.min(12,Math.round(customPreset.maxr*Math.sqrt(ratio))));
+if(fps<SWEET_MIN&&newSolver===customPreset.solver&&newSolver>2)newSolver--;
+if(fps<SWEET_MIN&&newMaxr===customPreset.maxr&&newMaxr>2)newMaxr--;
+tuneStepCount++;
+setCustomParams(newRes,newIter,newSolver,newMaxr);
+scoreState='settle';
+updateScoreInfo('性能评分：调参中 (第'+tuneStepCount+'次)\n上次帧率 '+fps.toFixed(1)+' FPS\n30秒强制剩余 '+maxRemain.toFixed(1)+'s\n参数: '+customPreset.res+'px, step '+customPreset.step.toFixed(4)+', iter '+customPreset.maxIter);
+}
+function finishScoring(avgFps){
+var q=customPreset,work=frameWork(q),throughput=work*avgFps,score=Math.round(throughput/1e5);
+scoreState='done';cameraLocked=false;
+var txt='性能评分：完成（纯硬件吞吐量）\n10秒平均帧率: '+avgFps.toFixed(2)+' FPS\n最终参数: '+q.res+'px, step '+q.step.toFixed(4)+', iter '+q.maxIter+', solver '+q.solver+', maxr '+q.maxr+'\n单帧计算量: '+work.toExponential(3)+'\n等效吞吐量: '+throughput.toExponential(3)+' 单位/秒\n性能得分: '+score;
+copyToClipboard(txt,function(ok){updateScoreInfo(txt+'\n'+(ok?'(结果已复制到剪贴板)':'(复制失败，请手动选择文本复制)'));});
+}
+function handleScoringTick(now,dt){
+if(scoreState==='settle'){
+scoreState='measure';tuneMeasureStart=now-dt;tuneSamples=[dt];
+return;
+}
+if(scoreState==='measure'){
+tuneSamples.push(dt);
+var elapsed=now-tuneMeasureStart;
+if(now-tuneStartTime>=TUNE_MAX_DURATION){enterTest('timeout');return;}
+if((tuneSamples.length>=3&&elapsed>=300)||tuneSamples.length>=6){
+var sum=0;
+for(var i=0;i<tuneSamples.length;i++)sum+=tuneSamples[i];
+evaluateTuning(1000/(sum/tuneSamples.length),now);
+}
+return;
+}
+if(scoreState==='test'){
+if(testStart===0){testStart=now;return;}
+testFrames++;
+var tElapsed=now-testStart;
+if(tElapsed>=TEST_DURATION)finishScoring(testFrames/(tElapsed/1000));
+else updateScoreInfo('性能评分：10秒测试中...\n剩余 '+Math.max(0,(TEST_DURATION-tElapsed)/1000).toFixed(1)+'s\n当前平均 '+(testFrames/(tElapsed/1000)).toFixed(1)+' FPS\n参数: '+customPreset.res+'px, step '+customPreset.step.toFixed(4)+', iter '+customPreset.maxIter);
+}
+}
+function ontimer(){
+var now=performance.now(),hasDt=false,dt=16;
+if(lastFrameTime>0&&!document.hidden){
+dt=now-lastFrameTime;
+var maxDt=(scoreState==='measure'||scoreState==='test')?1e4:3e3;
+if(dt>=4&&dt<maxDt){
+hasDt=true;
+var fps=calcSmoothFps(dt,now);
+fpsHistory.push({t:now,v:fps});
+if(fpsHistory.length>FPS_WINDOW)fpsHistory.shift();
+}
+}
+lastFrameTime=now;
+if(hasDt&&scoreState!=='idle'&&scoreState!=='done')handleScoringTick(now,dt);
+if(scoreState!=='settle'&&scoreState!=='measure')ang1+=.01;
+draw();drawFps(dt);
+window.requestAnimationFrame(ontimer);
+}
+function computeUpper(){
+if(fpsHistory.length===0)return displayMaxFps||60;
+var now=performance.now(),recent=[];
+for(var i=fpsHistory.length-1;i>=0;i--){
+if(now-fpsHistory[i].t>1500&&recent.length>=3)break;
+recent.push(fpsHistory[i].v);
+if(recent.length>=FPS_CALC_WIN)break;
+}
+if(recent.length===0)return displayMaxFps||60;
+recent.sort(function(a,b){return a-b;});
+var n=recent.length,minV=recent[0],maxV=recent[n-1],
+median=n%2===1?recent[(n-1)/2]:(recent[n/2-1]+recent[n/2])/2;
+if(n>=3&&maxV>Math.max(median*4,median+60))maxV=recent[n-2];
+var sum=0;
+for(var j=0;j<n;j++){var vv=recent[j];if(vv>maxV)vv=maxV;sum+=vv;}
+var avg=sum/n,relRange=(maxV-minV)/Math.max(avg,1),base=relRange>FPS_FLUCT_THRESH?maxV:avg;
+return Math.max(10,Math.ceil(base/10)*10);
+}
+function drawFps(dt){
+if(!fpsCanvas)return;
+var w=fpsCanvas.width,h=fpsCanvas.height,top=48,bottom=h-4,plotH=bottom-top;
+fpsCtx.clearRect(0,0,w,h);
+fpsCtx.fillStyle="#000";
+fpsCtx.fillRect(0,0,w,h);
+var cur=fpsHistory.length?fpsHistory[fpsHistory.length-1].v:0,target=computeUpper();
+if(displayMaxFps===null)displayMaxFps=target;
+else{
+var smoothDt=Math.min(dt||16,200),alpha=1-Math.exp(-smoothDt/180);
+displayMaxFps+=(target-displayMaxFps)*alpha;
+if(Math.abs(target-displayMaxFps)<.05)displayMaxFps=target;
+}
+var maxFps=displayMaxFps;
+fpsCtx.strokeStyle="rgba(255,255,255,0.15)";
+fpsCtx.lineWidth=1;
+fpsCtx.fillStyle="rgba(200,200,200,0.9)";
+fpsCtx.font="13px monospace";
+fpsCtx.textBaseline="middle";
+fpsCtx.textAlign="right";
+for(var g=0;g<=4;g++){
+var gy=top+plotH*(1-g/4);
+fpsCtx.beginPath();fpsCtx.moveTo(0,gy+.5);fpsCtx.lineTo(w,gy+.5);fpsCtx.stroke();
+fpsCtx.fillText(Math.round(maxFps*g/4).toString(),w-6,gy);
+}
+if(fpsHistory.length>=2){
+fpsCtx.strokeStyle="#4fc3f7";fpsCtx.lineWidth=1.5;
+fpsCtx.beginPath();
+var n=fpsHistory.length;
+for(var j=0;j<n;j++){
+var x=j/(FPS_WINDOW-1)*w,y=top+plotH*(1-Math.min(fpsHistory[j].v/maxFps,1));
+j===0?fpsCtx.moveTo(x,y):fpsCtx.lineTo(x,y);
+}
+fpsCtx.stroke();
+}
+fpsCtx.fillStyle="#e0e0e0";fpsCtx.textAlign="left";fpsCtx.textBaseline="alphabetic";
+fpsCtx.font="bold 26px monospace";fpsCtx.fillText(cur.toFixed(1),8,32);
+fpsCtx.font="12px monospace";fpsCtx.fillStyle="rgba(200,200,200,0.9)";
+fpsCtx.fillText("FPS   max "+Math.round(maxFps),8,46);
+}
+document.onmousedown=function(ev){
+if(isUiTarget(ev.target)){mouseOnUi=true;return;}
+mouseOnUi=false;
+if(cameraLocked)return;
+if(ev.button==0){ml=1;mm=0;}
+if(ev.button==2){mr=1;mm=0;}
+mx=ev.clientX;my=ev.clientY;
+};
+document.onmouseup=function(ev){
+if(mouseOnUi){mouseOnUi=false;return;}
+if(cameraLocked)return;
+if(ev.button==0)ml=0;
+if(ev.button==2)mr=0;
+};
+document.onmousemove=function(ev){
+if(mouseOnUi||cameraLocked)return;
+if(ml==1){
+ang1+=(ev.clientX-mx)*.002;
+ang2+=(ev.clientY-my)*.002;
+if(ev.clientX!=mx||ev.clientY!=my)mm=1;
+}
+if(mr==1){
+var l=len*4/(cx+cy);
+cenx+=l*(-(ev.clientX-mx)*Math.sin(ang1)-(ev.clientY-my)*Math.sin(ang2)*Math.cos(ang1));
+ceny+=l*((ev.clientY-my)*Math.cos(ang2));
+cenz+=l*((ev.clientX-mx)*Math.cos(ang1)-(ev.clientY-my)*Math.sin(ang2)*Math.sin(ang1));
+if(ev.clientX!=mx||ev.clientY!=my)mm=1;
+}
+mx=ev.clientX;my=ev.clientY;
+};
+document.addEventListener("mousewheel",function(ev){
+ev.preventDefault();
+if(isUiTarget(ev.target)||cameraLocked)return;
+len*=Math.exp(-.001*ev.wheelDelta);
+},{passive:false});
+document.addEventListener("touchstart",function(ev){
+if(cameraLocked)return;
+var onUi=false;
+for(var i=0;i<ev.touches.length;i++)if(isUiTarget(ev.touches[i].target)){onUi=true;break;}
+if(onUi||touchOnUi){touchOnUi=true;return;}
+touchOnUi=false;
+var n=ev.touches.length;
+if(n==1){mx=ev.touches[0].clientX;my=ev.touches[0].clientY;}
+else if(n==2){
+mx=ev.touches[0].clientX;my=ev.touches[0].clientY;
+mx1=ev.touches[1].clientX;my1=ev.touches[1].clientY;
+}
+lasttimen=n;
+},false);
+document.addEventListener("touchend",function(ev){
+if(touchOnUi){if(ev.touches.length===0)touchOnUi=false;return;}
+if(cameraLocked)return;
+var n=ev.touches.length;
+if(n==1){mx=ev.touches[0].clientX;my=ev.touches[0].clientY;}
+else if(n==2){
+mx=ev.touches[0].clientX;my=ev.touches[0].clientY;
+mx1=ev.touches[1].clientX;my1=ev.touches[1].clientY;
+}
+lasttimen=n;
+},false);
+document.addEventListener("touchmove",function(ev){
+ev.preventDefault();
+if(touchOnUi||cameraLocked)return;
+var n=ev.touches.length;
+if(n==1&&lasttimen==1){
+var t=ev.touches[0];
+ang1+=(t.clientX-mx)*.002;
+ang2+=(t.clientY-my)*.002;
+mx=t.clientX;my=t.clientY;
+}else if(n==2){
+var t0=ev.touches[0],t1=ev.touches[1],
+dx=t0.clientX+t1.clientX-mx-mx1,dy=t0.clientY+t1.clientY-my-my1,
+l=len*2/(cx+cy);
+cenx+=l*(-dx*Math.sin(ang1)-dy*Math.sin(ang2)*Math.cos(ang1));
+ceny+=l*(dy*Math.cos(ang2));
+cenz+=l*(dx*Math.cos(ang1)-dy*Math.sin(ang2)*Math.sin(ang1));
+var l1=Math.sqrt((mx-mx1)*(mx-mx1)+(my-my1)*(my-my1)+1);
+mx=t0.clientX;my=t0.clientY;mx1=t1.clientX;my1=t1.clientY;
+len*=l1/Math.sqrt((mx-mx1)*(mx-mx1)+(my-my1)*(my-my1)+1);
+}
+lasttimen=n;
+},{passive:false});
+document.oncontextmenu=function(ev){if(mm==1)ev.preventDefault();};
+function draw(){
+gl.uniform1f(glx,cx*2/(cx+cy));
+gl.uniform1f(gly,cy*2/(cx+cy));
+gl.uniform1f(gllen,len);
+var q=QUALITY_PRESETS[qualityName];
+gl.uniform1f(gluStep,q.step);
+gl.uniform1f(gluMaxIter,q.maxIter);
+gl.uniform1f(gluSolver,q.solver);
+gl.uniform1f(gluMaxr,q.maxr);
+gl.uniform3f(glorigin,len*Math.cos(ang1)*Math.cos(ang2)+cenx,len*Math.sin(ang2)+ceny,len*Math.sin(ang1)*Math.cos(ang2)+cenz);
+gl.uniform3f(glright,Math.sin(ang1),0,-Math.cos(ang1));
+gl.uniform3f(glup,-Math.sin(ang2)*Math.cos(ang1),Math.cos(ang2),-Math.sin(ang2)*Math.sin(ang1));
+gl.uniform3f(glforward,-Math.cos(ang1)*Math.cos(ang2),-Math.sin(ang2),-Math.sin(ang1)*Math.cos(ang2));
+gl.drawArrays(gl.TRIANGLES,0,6);
+gl.finish();
+}
+function syncCustomInputs(p){
+document.getElementById("c-res").value=p.res;
+document.getElementById("c-step").value=p.step;
+document.getElementById("c-maxiter").value=p.maxIter;
+document.getElementById("c-solver").value=p.solver;
+document.getElementById("c-maxr").value=p.maxr;
+}
+function readCustomInputs(){
+var res=parseInt(document.getElementById("c-res").value,10);isNaN(res)&&(res=256);res=Math.max(32,Math.min(1024,res));
+var step=parseFloat(document.getElementById("c-step").value);isNaN(step)&&(step=.008);step=Math.max(.001,Math.min(.064,step));
+var maxIter=parseInt(document.getElementById("c-maxiter").value,10);isNaN(maxIter)&&(maxIter=250);maxIter=Math.max(10,Math.min(2000,maxIter));
+var solver=parseInt(document.getElementById("c-solver").value,10);isNaN(solver)&&(solver=4);solver=Math.max(1,Math.min(12,solver));
+var maxr=parseInt(document.getElementById("c-maxr").value,10);isNaN(maxr)&&(maxr=4);maxr=Math.max(1,Math.min(12,maxr));
+customPreset.res=res;customPreset.step=step;customPreset.maxIter=maxIter;customPreset.solver=solver;customPreset.maxr=maxr;
+syncCustomInputs(customPreset);
+}
+function applyQuality(name){
+qualityName=name;
+var q=QUALITY_PRESETS[name];
+canvas.width=q.res;canvas.height=q.res;
+gl.viewport(0,0,q.res,q.res);
+lastFrameTime=0;
+}
+function layout(){
+var W=document.documentElement.clientWidth,H=document.documentElement.clientHeight;
+FPS_H=Math.max(180,H-W);
+var availH=H-FPS_H,s=Math.min(W,availH);
+cx=cy=s;
+var m=document.getElementById("main");
+m.style.width="1024px";m.style.height="1024px";
+m.style.transform="translate("+((W-s)/2)+"px,"+((availH-s)/2)+"px) scale("+(s/1024)+")";
+if(fpsCanvas){
+fpsCanvas.width=W;fpsCanvas.height=FPS_H;
+fpsCanvas.style.width=W+"px";fpsCanvas.style.height=FPS_H+"px";
+}
+}
+window.onresize=layout;
+window.onload=function(){
+fpsCanvas=document.getElementById('fps');fpsCtx=fpsCanvas.getContext('2d');
+qualitySelect=document.getElementById('quality');
+customPanel=document.getElementById('custom-panel');
+scoreBtn=document.getElementById('score-btn');
+scoreInfo=document.getElementById('score-info');
+layout();
+var positions=[-1,-1,0,1,-1,0,1,1,0,-1,-1,0,1,1,0,-1,1,0];
+var VSHADER_SOURCE=
+"#version 100\n"+
+"precision highp float;\n"+
+"attribute vec4 position;\n"+
+"varying vec3 dir,localdir;\n"+
+"uniform vec3 right,forward,up,origin;\n"+
+"uniform float x,y;\n"+
+"void main(){\n"+
+"gl_Position=position;\n"+
+"dir=forward+right*position.x*x+up*position.y*y;\n"+
+"localdir.x=position.x*x;\n"+
+"localdir.y=position.y*y;\n"+
+"localdir.z=-1.0;\n"+
+"}";
+var FSHADER_SOURCE=
+"#version 100\n"+
+"#define M_L 0.3819660113\n"+
+"#define M_R 0.6180339887\n"+
+"precision highp float;\n"+
+"float kernal(vec3 ver);\n"+
+"uniform vec3 right,forward,up,origin;\n"+
+"varying vec3 dir,localdir;\n"+
+"uniform float len;\n"+
+"uniform float uStep;\n"+
+"uniform float uMaxIter;\n"+
+"uniform float uSolver;\n"+
+"uniform float uMaxr;\n"+
+"vec3 ver;\n"+
+"int sign;\n"+
+"float v,v1,v2;\n"+
+"float r1,r2,r3,r4,m2,m3;\n"+
+"vec3 n,reflect;\n"+
+"vec3 color;\n"+
+"void main(){\n"+
+"color.r=0.0;\n"+
+"color.g=0.0;\n"+
+"color.b=0.0;\n"+
+"sign=0;\n"+
+"v1=kernal(origin+dir*(uStep*len));\n"+
+"v2=kernal(origin);\n"+
+"for(int k=2;k<2100;k++){\n"+
+"if(float(k)>=uMaxIter)break;\n"+
+"ver=origin+dir*(uStep*len*float(k));\n"+
+"v=kernal(ver);\n"+
+"if(v>0.0&&v1<0.0){\n"+
+"r1=uStep*len*float(k-1);\n"+
+"r2=uStep*len*float(k);\n"+
+"m2=kernal(origin+dir*r2);\n"+
+"for(int l=0;l<12;l++){\n"+
+"if(float(l)>=uSolver)break;\n"+
+"r3=r1*0.5+r2*0.5;\n"+
+"m3=kernal(origin+dir*r3);\n"+
+"if(m3>0.0){r2=r3;m2=m3;}\n"+
+"else{r1=r3;}\n"+
+"}\n"+
+"if(r3<2.0*len){sign=1;break;}\n"+
+"}\n"+
+"if(v<v1&&v1>v2&&v1<0.0&&(v1*2.0>v||v1*2.0>v2)){\n"+
+"r1=uStep*len*float(k-2);\n"+
+"r2=uStep*len*(float(k)-2.0+2.0*M_L);\n"+
+"r3=uStep*len*(float(k)-2.0+2.0*M_R);\n"+
+"r4=uStep*len*float(k);\n"+
+"m2=kernal(origin+dir*r2);\n"+
+"m3=kernal(origin+dir*r3);\n"+
+"for(int l=0;l<12;l++){\n"+
+"if(float(l)>=uMaxr)break;\n"+
+"if(m2>m3){\n"+
+"r4=r3;r3=r2;r2=r4*M_L+r1*M_R;\n"+
+"m3=m2;m2=kernal(origin+dir*r2);\n"+
+"}else{\n"+
+"r1=r2;r2=r3;r3=r4*M_R+r1*M_L;\n"+
+"m2=m3;m3=kernal(origin+dir*r3);\n"+
+"}\n"+
+"}\n"+
+"if(m2>0.0){\n"+
+"r1=uStep*len*float(k-2);\n"+
+"m2=kernal(origin+dir*r2);\n"+
+"for(int l=0;l<12;l++){\n"+
+"if(float(l)>=uSolver)break;\n"+
+"r3=r1*0.5+r2*0.5;\n"+
+"m3=kernal(origin+dir*r3);\n"+
+"if(m3>0.0){r2=r3;m2=m3;}\n"+
+"else{r1=r3;}\n"+
+"}\n"+
+"if(r3<2.0*len&&r3>uStep*len){sign=1;break;}\n"+
+"}else if(m3>0.0){\n"+
+"r1=uStep*len*float(k-2);\n"+
+"r2=r3;\n"+
+"m2=kernal(origin+dir*r2);\n"+
+"for(int l=0;l<12;l++){\n"+
+"if(float(l)>=uSolver)break;\n"+
+"r3=r1*0.5+r2*0.5;\n"+
+"m3=kernal(origin+dir*r3);\n"+
+"if(m3>0.0){r2=r3;m2=m3;}\n"+
+"else{r1=r3;}\n"+
+"}\n"+
+"if(r3<2.0*len&&r3>uStep*len){sign=1;break;}\n"+
+"}\n"+
+"}\n"+
+"v2=v1;\n"+
+"v1=v;\n"+
+"}\n"+
+"if(sign==1){\n"+
+"ver=origin+dir*r3;\n"+
+"r1=ver.x*ver.x+ver.y*ver.y+ver.z*ver.z;\n"+
+"n.x=kernal(ver-right*(r3*0.00025))-kernal(ver+right*(r3*0.00025));\n"+
+"n.y=kernal(ver-up*(r3*0.00025))-kernal(ver+up*(r3*0.00025));\n"+
+"n.z=kernal(ver+forward*(r3*0.00025))-kernal(ver-forward*(r3*0.00025));\n"+
+"r3=n.x*n.x+n.y*n.y+n.z*n.z;\n"+
+"n=n*(1.0/sqrt(r3));\n"+
+"ver=localdir;\n"+
+"r3=ver.x*ver.x+ver.y*ver.y+ver.z*ver.z;\n"+
+"ver=ver*(1.0/sqrt(r3));\n"+
+"reflect=n*(-2.0*dot(ver,n))+ver;\n"+
+"r3=reflect.x*0.276+reflect.y*0.920+reflect.z*0.276;\n"+
+"r4=n.x*0.276+n.y*0.920+n.z*0.276;\n"+
+"r3=max(0.0,r3);\n"+
+"r3=r3*r3*r3*r3;\n"+
+"r3=r3*0.45+r4*0.25+0.3;\n"+
+"n.x=sin(r1*10.0)*0.5+0.5;\n"+
+"n.y=sin(r1*10.0+2.05)*0.5+0.5;\n"+
+"n.z=sin(r1*10.0-2.05)*0.5+0.5;\n"+
+"color=n*r3;\n"+
+"}\n"+
+"gl_FragColor=vec4(color.x,color.y,color.z,1.0);\n"+
+"}";
+canvas=document.getElementById('c1');
+gl=canvas.getContext('webgl');
+vertshade=gl.createShader(gl.VERTEX_SHADER);
+fragshader=gl.createShader(gl.FRAGMENT_SHADER);
+shaderProgram=gl.createProgram();
+gl.shaderSource(vertshade,VSHADER_SOURCE);
+gl.compileShader(vertshade);
+var infov=gl.getShaderInfoLog(vertshade);
+gl.shaderSource(fragshader,FSHADER_SOURCE+KERNEL);
+gl.compileShader(fragshader);
+var infof=gl.getShaderInfoLog(fragshader);
+gl.attachShader(shaderProgram,vertshade);
+gl.attachShader(shaderProgram,fragshader);
+gl.linkProgram(shaderProgram);
+gl.useProgram(shaderProgram);
+if(!gl.getProgramParameter(shaderProgram,gl.LINK_STATUS))
+throw 'Could not compile WebGL program. \n\n'+infov+infof+gl.getProgramInfoLog(shaderProgram);
+glposition=gl.getAttribLocation(shaderProgram,'position');
+glright=gl.getUniformLocation(shaderProgram,'right');
+glforward=gl.getUniformLocation(shaderProgram,'forward');
+glup=gl.getUniformLocation(shaderProgram,'up');
+glorigin=gl.getUniformLocation(shaderProgram,'origin');
+glx=gl.getUniformLocation(shaderProgram,'x');
+gly=gl.getUniformLocation(shaderProgram,'y');
+gllen=gl.getUniformLocation(shaderProgram,'len');
+gluStep=gl.getUniformLocation(shaderProgram,'uStep');
+gluMaxIter=gl.getUniformLocation(shaderProgram,'uMaxIter');
+gluSolver=gl.getUniformLocation(shaderProgram,'uSolver');
+gluMaxr=gl.getUniformLocation(shaderProgram,'uMaxr');
+var buffer=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(positions),gl.STATIC_DRAW);
+gl.vertexAttribPointer(glposition,3,gl.FLOAT,false,0,0);
+gl.enableVertexAttribArray(glposition);
+syncCustomInputs(QUALITY_PRESETS[qualityName]);
+applyQuality(qualityName);
+draw();
+window.requestAnimationFrame(ontimer);
+qualitySelect.value=qualityName;
+qualitySelect.onchange=function(){
+if(scoreState!=='idle'){
+scoreState='idle';
+scoreInfo.style.display='none';
+cameraLocked=false;
+}
+var v=this.value;
+if(v==='custom'){
+syncCustomInputs(QUALITY_PRESETS[qualityName]);
+customPanel.style.display="block";
+scoreInfo.style.display='none';
+readCustomInputs();
+applyQuality('custom');
+}else{
+customPanel.style.display="none";
+applyQuality(v);
+}
+};
+document.getElementById("c-apply").onclick=function(){
+readCustomInputs();
+qualityName='custom';
+qualitySelect.value='custom';
+applyQuality('custom');
+};
+scoreBtn.onclick=startScoring;
+};
+</script>
+</body>
+</html>
